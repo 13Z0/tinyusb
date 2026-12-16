@@ -384,6 +384,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     .user_data = ENUM_GET_9BYTE_CONFIG_DESC
   };
   process_enumeration(&start);
+  tuh_task(); // a request is only queued: the usbh task starts it
 
   // Drive real control-transfer completion handling. Bound the number of
   // completions so an enumeration loop becomes a test failure.
@@ -396,6 +397,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     pending = false;
     CHECK(usbh_control_xfer_cb(TEST_DEVICE_ADDRESS, ep,
                               XFER_RESULT_SUCCESS, length));
+    tuh_task();
   }
 
   const bool accepted = accept_index < TEST_CONFIG_COUNT;
