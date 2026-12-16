@@ -311,9 +311,9 @@ bool tuh_edpt_close(uint8_t daddr, uint8_t ep_addr);
 // with XFER_RESULT_ABORTED unless it completes first with its own result; a request still queued when the abort is
 // carried out ends unsent. Callbacks run in the host task: there (always without an RTOS) the abort is carried out
 // inside this call, so true means that request's callback has returned. From another task it is recorded for the host
-// task's next pass, so keep the buffer until the callback; calls for one device share it while pending, another
-// device's call gets false meanwhile. False also when the device has no control request, or from a callback failing a
-// removing device's request.
+// task, which retries it on each pass until it is carried out or the request ends otherwise, so keep the buffer until
+// the callback; calls for one device share it while pending, another device's call gets false meanwhile. False also
+// when the device has no control request, or from a callback failing a removing device's request.
 bool tuh_edpt_abort_xfer(uint8_t daddr, uint8_t ep_addr);
 
 // Set Address (control transfer)
