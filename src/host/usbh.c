@@ -29,7 +29,8 @@
   #endif
 #endif
 
-// the queue's extra entry is the usbh task's alone, see _usbh_pending_ctrl_q: with none, other tasks could queue nothing
+// the queue's extra entry is the usbh task's alone, see _usbh_pending_ctrl_q:
+// with none, other tasks could queue nothing
 TU_VERIFY_STATIC(CFG_TUH_CONTROL_PENDING_QUEUE_SZ >= 1, "CFG_TUH_CONTROL_PENDING_QUEUE_SZ must be at least 1");
 
 #ifndef CFG_TUH_INTERFACE_MAX
@@ -1473,9 +1474,9 @@ static void control_xfer_abort(xfer_result_t result) {
 // Usbh task only: abort daddr's request in the slot, which keeps it once the lock is released (only the usbh task
 // changes the slot), else its oldest queued one, taken off with an abort recorded for daddr in the same lock so a new
 // record cannot pick it again. Leaves ctrl_cancelling as it is: an abort is an ordinary completion.
-// A request in the slot the HCD no longer has (its completion is queued) or cannot stop is not ended: its own events end
-// it or start its next stage, so none is left to act on the device's next request. A record stays for it, tried again
-// on each pass until the request ends, and the watchdog bounds an HCD that never completes it.
+// A request in the slot the HCD no longer has (its completion is queued) or cannot stop is not ended: its own events
+// end it or start its next stage, so none is left to act on the device's next request. A record stays for it, tried
+// again on each pass until the request ends, and the watchdog bounds an HCD that never completes it.
 static bool control_xfer_abort_device(uint8_t daddr) {
   usbh_pending_ctrl_t pending;
   (void) osal_mutex_lock(_usbh_mutex, OSAL_TIMEOUT_WAIT_FOREVER);
