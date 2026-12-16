@@ -1130,9 +1130,7 @@ void test_ep0_abort_lost_to_completion_leaves_next_request_alone(void) {
   TEST_ASSERT_EQUAL(1, hcd_xfer_count);
 
   hcd_abort_result = false; // the status stage is done, its event queued
-  abort_as_app_task();
-  hcd_event_xfer_complete(DADDR, 0x80, 0, XFER_RESULT_SUCCESS, false);
-  run_usbh_task();
+  event_after_abort(0x80, 0, XFER_RESULT_SUCCESS);
 
   TEST_ASSERT_EQUAL(1, completion_count);
   assert_completion(0, 1, XFER_RESULT_SUCCESS);
@@ -1156,9 +1154,7 @@ void test_ep0_abort_refused_by_hcd_is_retried_on_next_stage(void) {
   TEST_ASSERT_TRUE(submit_tagged(2));
   run_usbh_task();
   hcd_abort_result = false;
-  abort_as_app_task();
-  hcd_event_xfer_complete(DADDR, 0, 0, XFER_RESULT_SUCCESS, false); // SETUP done: status stage, IN
-  run_usbh_task();
+  event_after_abort(0, 0, XFER_RESULT_SUCCESS); // SETUP done: status stage, IN
 
   TEST_ASSERT_NOT_EQUAL(0, hcd_abort_count);
   TEST_ASSERT_EQUAL(0, completion_count);
