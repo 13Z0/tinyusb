@@ -364,6 +364,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 
   _usbh_controller_id = TEST_RHPORT;
   _usbh_data.enumerating_daddr = TEST_DEVICE_ADDRESS;
+  _usbh_data.ctrl_abort_daddr = TUSB_INDEX_INVALID_8;
   _usbh_data.root_retry_rhport = TEST_RHPORT;
 
   // Reject-all should terminate this attempt. Exhaust the retry budget so the
