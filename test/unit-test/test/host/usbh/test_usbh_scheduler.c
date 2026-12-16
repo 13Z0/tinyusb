@@ -63,6 +63,7 @@ static unsigned async_complete_count;
 static xfer_result_t async_result;
 static osal_task_handle_t async_task;
 static unsigned hcd_abort_count;
+static bool hcd_abort_result;         // false: the HCD has nothing to abort, or cannot stop the stage under way
 static unsigned setup_count_at_abort; // setup_send_count at the last HCD abort
 static uint8_t abort_ep_addr;         // ep_addr of the last HCD abort
 static unsigned xfer_count_at_abort;  // hcd_xfer_count at the last HCD abort
@@ -149,7 +150,7 @@ bool test_hcd_edpt_abort_xfer(uint8_t rhport, uint8_t daddr, uint8_t ep_addr) {
   abort_ep_addr        = ep_addr;
   setup_count_at_abort = setup_send_count;
   xfer_count_at_abort  = hcd_xfer_count;
-  return true;
+  return hcd_abort_result;
 }
 
 bool test_hcd_edpt_xfer(uint8_t rhport, uint8_t daddr, uint8_t ep_addr, uint8_t *buffer, uint16_t buflen) {
@@ -260,6 +261,7 @@ void setUp(void) {
   async_result         = XFER_RESULT_INVALID;
   async_task           = NULL;
   hcd_abort_count      = 0;
+  hcd_abort_result     = true;
   setup_count_at_abort = 0;
   xfer_count_at_abort  = 0;
   abort_ep_addr        = 0xFF;
@@ -1107,6 +1109,101 @@ void test_stalled_event_with_abort_mid_pass_reports_stalled(void) {
   TEST_ASSERT_EQUAL(1, async_complete_count);
   TEST_ASSERT_EQUAL(XFER_RESULT_STALLED, async_result);
   TEST_ASSERT_EQUAL(TUSB_INDEX_INVALID_8, _usbh_data.ctrl_abort_daddr);
+}
+
+//--------------------------------------------------------------------+
+// An EP0 abort the HCD does not confirm (its completion already queued, or a stage it cannot stop) ends nothing: the
+// request's own events end it or move it on, the abort tried again on each pass until it ends
+//--------------------------------------------------------------------+
+// request 1 completes as another task's abort of it is recorded, request 2 of the same device queued behind it: 1 ends
+// with its own result, from its own event, which neither ends nor advances 2
+void test_ep0_abort_lost_to_completion_leaves_next_request_alone(void) {
+  reset_completions();
+  TEST_ASSERT_TRUE(submit_tagged(1));
+  TEST_ASSERT_TRUE(submit_tagged(2));
+  run_usbh_task();
+  hcd_event_xfer_complete(DADDR, 0, 0, XFER_RESULT_SUCCESS, false); // SETUP done: status stage, IN
+  run_usbh_task();
+  TEST_ASSERT_EQUAL(CONTROL_STAGE_ACK, _usbh_data.ctrl_xfer_info.stage);
+  TEST_ASSERT_EQUAL(1, hcd_xfer_count);
+
+  hcd_abort_result = false; // the status stage is done, its event queued
+  abort_as_app_task();
+  hcd_event_xfer_complete(DADDR, 0x80, 0, XFER_RESULT_SUCCESS, false);
+  run_usbh_task();
+
+  TEST_ASSERT_EQUAL(1, completion_count);
+  assert_completion(0, 1, XFER_RESULT_SUCCESS);
+  TEST_ASSERT_EQUAL(TUSB_INDEX_INVALID_8, _usbh_data.ctrl_abort_daddr);
+  TEST_ASSERT_EQUAL(2, setup_send_count);
+  TEST_ASSERT_EQUAL(2, _usbh_data.ctrl_xfer_info.data.user_data);
+  TEST_ASSERT_EQUAL(CONTROL_STAGE_SETUP, _usbh_data.ctrl_xfer_info.stage); // no stage of 2 started
+  TEST_ASSERT_EQUAL(1, hcd_xfer_count);
+
+  const unsigned abort_count = hcd_abort_count;
+  stall_in_flight(); // 2's own completion
+  TEST_ASSERT_EQUAL(2, completion_count);
+  assert_completion(1, 2, XFER_RESULT_STALLED);
+  TEST_ASSERT_EQUAL(abort_count, hcd_abort_count);
+}
+
+// the HCD cannot stop the SETUP stage: its event starts the status stage, whose abort the HCD confirms on a later pass
+void test_ep0_abort_refused_by_hcd_is_retried_on_next_stage(void) {
+  reset_completions();
+  TEST_ASSERT_TRUE(submit_tagged(1));
+  TEST_ASSERT_TRUE(submit_tagged(2));
+  run_usbh_task();
+  hcd_abort_result = false;
+  abort_as_app_task();
+  hcd_event_xfer_complete(DADDR, 0, 0, XFER_RESULT_SUCCESS, false); // SETUP done: status stage, IN
+  run_usbh_task();
+
+  TEST_ASSERT_NOT_EQUAL(0, hcd_abort_count);
+  TEST_ASSERT_EQUAL(0, completion_count);
+  TEST_ASSERT_EQUAL(CONTROL_STAGE_ACK, _usbh_data.ctrl_xfer_info.stage);
+  TEST_ASSERT_EQUAL(1, hcd_xfer_count);
+  TEST_ASSERT_EQUAL(DADDR, _usbh_data.ctrl_abort_daddr);
+  TEST_ASSERT_TRUE(tuh_task_event_ready());
+
+  hcd_abort_result = true;
+  run_usbh_task();
+
+  TEST_ASSERT_EQUAL(1, completion_count);
+  assert_completion(0, 1, XFER_RESULT_ABORTED);
+  TEST_ASSERT_EQUAL_HEX8(0x80, abort_ep_addr);
+  TEST_ASSERT_EQUAL(TUSB_INDEX_INVALID_8, _usbh_data.ctrl_abort_daddr);
+  TEST_ASSERT_EQUAL(2, setup_send_count);
+  TEST_ASSERT_EQUAL(2, _usbh_data.ctrl_xfer_info.data.user_data);
+  TEST_ASSERT_EQUAL(1, hcd_xfer_count);
+}
+
+// from the usbh task's own context: refused, the request left to its events, nothing recorded
+void test_ep0_abort_from_usbh_task_refused_by_hcd_is_refused(void) {
+  submit_async_started();
+  hcd_abort_result = false;
+
+  current_task = USBH_TASK;
+  TEST_ASSERT_FALSE(tuh_edpt_abort_xfer(DADDR, 0));
+
+  TEST_ASSERT_EQUAL(1, hcd_abort_count);
+  TEST_ASSERT_EQUAL(0, async_complete_count);
+  TEST_ASSERT_EQUAL(CONTROL_STAGE_SETUP, _usbh_data.ctrl_xfer_info.stage);
+  TEST_ASSERT_EQUAL(TUSB_INDEX_INVALID_8, _usbh_data.ctrl_abort_daddr);
+  TEST_ASSERT_EQUAL(0, breakpoint_count);
+}
+
+// the watchdog ends a request the HCD cannot abort all the same
+void test_watchdog_ends_request_hcd_cannot_abort(void) {
+  submit_async_started();
+  hcd_abort_result = false;
+  _usbh_data.ctrl_xfer_info.timeout_at_ms = tusb_time_millis_api(); // expired
+
+  run_usbh_task();
+
+  TEST_ASSERT_EQUAL(1, hcd_abort_count);
+  TEST_ASSERT_EQUAL(1, async_complete_count);
+  TEST_ASSERT_EQUAL(XFER_RESULT_TIMEOUT, async_result);
+  TEST_ASSERT_EQUAL(CONTROL_STAGE_IDLE, _usbh_data.ctrl_xfer_info.stage);
 }
 
 // the HCD abort targets the endpoint the stage is active on

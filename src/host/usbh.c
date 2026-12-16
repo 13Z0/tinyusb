@@ -1447,9 +1447,8 @@ static void control_xfer_cancel_device(uint8_t daddr) {
 }
 
 // Abort the slot's request in the HCD on the endpoint its stage is active on, whatever EP0 address a caller named:
-// some HCDs (samd, stm32_fsdev) abort only the direction given. A completion the HCD still delivers is dropped as
-// stale unless the same device already has a new transfer in flight (#4070).
-static void control_xfer_abort(xfer_result_t result) {
+// some HCDs (samd, stm32_fsdev) abort only the direction given. True if the HCD stopped it: no completion follows.
+static bool control_xfer_hcd_abort(void) {
   const uint8_t daddr = _usbh_data.ctrl_xfer_info.daddr;
   const uint8_t dir   = _usbh_epbuf.request.bmRequestType_bit.direction;
   uint8_t ep_addr = 0; // SETUP stage is OUT
@@ -1458,26 +1457,42 @@ static void control_xfer_abort(xfer_result_t result) {
   } else if (_usbh_data.ctrl_xfer_info.stage == CONTROL_STAGE_ACK) {
     ep_addr = tu_edpt_addr(0, 1 - dir);
   }
-  TU_LOG_USBH("[%u:%u] Control %s\r\n", usbh_get_rhport(daddr), daddr, tu_str_xfer_result[result]);
-  hcd_edpt_abort_xfer(usbh_get_rhport(daddr), daddr, ep_addr);
+  return hcd_edpt_abort_xfer(usbh_get_rhport(daddr), daddr, ep_addr);
+}
+
+// The watchdog's end of the slot's request, whether or not the HCD stopped it: an HCD that cannot abort may never
+// complete it. A completion it still delivers is dropped as stale unless the same device already has a new transfer in
+// flight (#4070).
+static void control_xfer_abort(xfer_result_t result) {
+  TU_LOG_USBH("[%u:%u] Control %s\r\n", usbh_get_rhport(_usbh_data.ctrl_xfer_info.daddr),
+              _usbh_data.ctrl_xfer_info.daddr, tu_str_xfer_result[result]);
+  (void) control_xfer_hcd_abort();
   control_xfer_complete(result);
 }
 
 // Usbh task only: abort daddr's request in the slot, which keeps it once the lock is released (only the usbh task
 // changes the slot), else its oldest queued one, taken off with an abort recorded for daddr in the same lock so a new
 // record cannot pick it again. Leaves ctrl_cancelling as it is: an abort is an ordinary completion.
+// A request in the slot the HCD no longer has (its completion is queued) or cannot stop is not ended: its own events end
+// it or start its next stage, so none is left to act on the device's next request. A record stays for it, tried again
+// on each pass until the request ends, and the watchdog bounds an HCD that never completes it.
 static bool control_xfer_abort_device(uint8_t daddr) {
   usbh_pending_ctrl_t pending;
   (void) osal_mutex_lock(_usbh_mutex, OSAL_TIMEOUT_WAIT_FOREVER);
-  if (_usbh_data.ctrl_abort_daddr == daddr) {
-    _usbh_data.ctrl_abort_daddr = TUSB_INDEX_INVALID_8;
-  }
   const bool in_slot = control_xfer_in_slot(daddr);
-  const bool queued  = (!in_slot && control_xfer_find_queued(daddr, &pending));
+  bool queued = false;
+  if (!in_slot) {
+    if (_usbh_data.ctrl_abort_daddr == daddr) {
+      _usbh_data.ctrl_abort_daddr = TUSB_INDEX_INVALID_8;
+    }
+    queued = control_xfer_find_queued(daddr, &pending);
+  }
   (void) osal_mutex_unlock(_usbh_mutex);
 
   if (in_slot) {
-    control_xfer_abort(XFER_RESULT_ABORTED);
+    TU_VERIFY(control_xfer_hcd_abort());
+    TU_LOG_USBH("[%u:%u] Control ABORTED\r\n", usbh_get_rhport(daddr), daddr);
+    control_xfer_complete(XFER_RESULT_ABORTED); // releases the slot with its device's record
   } else if (queued) {
     control_xfer_cancel_pending(&pending, XFER_RESULT_ABORTED);
   }
