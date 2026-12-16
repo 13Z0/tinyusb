@@ -91,6 +91,7 @@ static void run_hook_once(void (**hook)(void)) {
 
 static bool test_mutex_lock(void) {
   run_hook_once(&lock_hook);
+  TEST_ASSERT_FALSE(mutex_held); // not recursive: a second take would deadlock
   mutex_held = true;
   return true;
 }
@@ -103,6 +104,7 @@ static bool test_queue_receive(osal_queue_t qhdl, void *data, uint32_t msec) {
 }
 
 static bool test_mutex_unlock(void) {
+  TEST_ASSERT_TRUE(mutex_held);
   mutex_held = false;
   run_hook_once(&unlock_hook);
   return true;
