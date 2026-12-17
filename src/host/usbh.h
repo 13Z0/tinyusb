@@ -189,8 +189,7 @@ TU_ATTR_ALWAYS_INLINE static inline bool tuh_task(void) {
 bool tuh_task_stop(void);
 
 // Check if there is pending events need processing by tuh_task(); false while tuh_deinit() removes its devices, and
-// in the control transfer callbacks a device removal fails, where tuh_task() processes nothing. Stays true while an EP0
-// abort recorded from another task waits for the HCD, until that request ends (at most CFG_TUH_CONTROL_TIMEOUT_MS)
+// in the control transfer callbacks a device removal fails, where tuh_task() processes nothing
 bool tuh_task_event_ready(void);
 
 #ifndef TUSB_HCD_H_
@@ -305,19 +304,17 @@ bool tuh_edpt_open(uint8_t daddr, tusb_desc_endpoint_t const * desc_ep);
 // Close a non-control endpoint, it will abort any pending transfer
 bool tuh_edpt_close(uint8_t daddr, uint8_t ep_addr);
 
-// Abort a queued transfer. Return false if there is no transfer to abort or the HCD cannot abort it (for EP0 from
-// another task see below): the transfer may still be active, so do not reuse its buffer until it completes (a
-// non-control endpoint stays busy until then).
-// True does not guarantee the transfer has stopped: one that finished just before the abort may still be reported.
+// Abort a queued transfer. Return false if there is no transfer to abort or a non-control endpoint's HCD cannot abort
+// it: the transfer may still be active, so do not reuse its buffer until it completes (the endpoint stays busy until
+// then). True does not guarantee the transfer has stopped: one that finished just before the abort may still be
+// reported.
 // EP0 (ep_addr 0): aborts the device's control request in progress (in the HCD), else its oldest queued one, ending it
-// with XFER_RESULT_ABORTED unless it completes first with its own result; a request still queued when the abort is
-// carried out ends unsent. Callbacks run in the host task: there (always without an RTOS) the abort is carried out
-// inside this call, so true means that request's callback has returned. From another task it is recorded for the host
-// task and returns true even if the HCD cannot abort the request's current stage: the host task retries it on each pass
-// until it is carried out or the request ends otherwise (its own result, or XFER_RESULT_TIMEOUT from the control
-// watchdog), so keep the buffer until the callback. Calls for one device share the record while pending, until the
-// request ends; another device's call gets false meanwhile. False also when the device has no control request, or from
-// a callback failing a removing device's request.
+// with XFER_RESULT_ABORTED unless it completes first with its own result; the request ends whether or not the HCD abort
+// succeeds. A request still queued when the abort is carried out ends unsent. Callbacks run in the host task: there
+// (always without an RTOS) the abort is carried out inside this call, so true means that request's callback has
+// returned. From another task it is recorded for the host task's next pass, so keep the buffer until the callback;
+// calls for one device share it while pending, another device's call gets false meanwhile. False also when the device
+// has no control request, or from a callback failing a removing device's request.
 bool tuh_edpt_abort_xfer(uint8_t daddr, uint8_t ep_addr);
 
 // Set Address (control transfer)
