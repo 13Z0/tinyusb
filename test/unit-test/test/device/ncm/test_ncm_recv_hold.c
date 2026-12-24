@@ -15,6 +15,7 @@
 #include "ncm_device_test.h"
 
 TEST_SOURCE_FILE("ncm_device.c")
+TEST_SOURCE_FILE("tusb.c")
 
 enum {
   NTH16_LEN = sizeof(nth16_t),

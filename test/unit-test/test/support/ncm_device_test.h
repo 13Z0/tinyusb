@@ -28,18 +28,6 @@ bool usbd_edpt_open(uint8_t rhport, const tusb_desc_endpoint_t *desc_ep) {
   return true;
 }
 
-bool usbd_open_edpt_pair(uint8_t rhport, const uint8_t *p_desc, const uint8_t *desc_end, uint8_t ep_count,
-                         uint8_t xfer_type, uint8_t *ep_out, uint8_t *ep_in) {
-  (void) rhport;
-  (void) p_desc;
-  (void) desc_end;
-  (void) ep_count;
-  (void) xfer_type;
-  *ep_out = EP_OUT;
-  *ep_in  = EP_IN;
-  return true;
-}
-
 bool usbd_edpt_xfer(uint8_t rhport, uint8_t ep_addr, uint8_t *buffer, uint16_t total_bytes, bool is_isr) {
   (void) rhport;
   (void) total_bytes;
