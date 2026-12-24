@@ -120,10 +120,12 @@ void netd_reset(uint8_t rhport) {
   netd_init();
 }
 
-// Open the data endpoints and start the network
+// Open the data endpoints and start the network. A retry after a failed IN open finds OUT still open and skips it
 static bool netd_activate(uint8_t rhport) {
-  TU_ASSERT(usbd_edpt_open(rhport, _netd_itf.desc_epout));
-  _netd_itf.ep_out = _netd_itf.desc_epout->bEndpointAddress;
+  if (_netd_itf.ep_out == 0) {
+    TU_ASSERT(usbd_edpt_open(rhport, _netd_itf.desc_epout));
+    _netd_itf.ep_out = _netd_itf.desc_epout->bEndpointAddress;
+  }
   TU_ASSERT(usbd_edpt_open(rhport, _netd_itf.desc_epin));
   _netd_itf.ep_in = _netd_itf.desc_epin->bEndpointAddress;
 
@@ -146,6 +148,7 @@ uint16_t netd_open(uint8_t rhport, tusb_desc_interface_t const * itf_desc, uint1
 
   // confirm interface hasn't already been allocated
   TU_ASSERT(0 == _netd_itf.ep_notif, 0);
+  netd_init(); // a refused open without a notification endpoint may have left ep_out set
 
   // sanity check the descriptor
   _netd_itf.ecm_mode = is_ecm;
@@ -250,12 +253,10 @@ bool netd_control_xfer_cb (uint8_t rhport, uint8_t stage, tusb_control_request_t
             // ACM-ECM only: qequest to enable/disable network activities
             TU_VERIFY(_netd_itf.ecm_mode);
 
-            _netd_itf.itf_data_alt = req_alt;
-
-            if (_netd_itf.itf_data_alt) {
+            if (req_alt) {
               // TODO since we don't actually close endpoint
               // hack here to not re-open it
-              if (_netd_itf.ep_in == 0 && _netd_itf.ep_out == 0) {
+              if (_netd_itf.ep_in == 0) { // set last
                 // TODO should have opposite callback for application to disable network !!
                 TU_ASSERT(netd_activate(rhport));
               }
@@ -266,6 +267,7 @@ bool netd_control_xfer_cb (uint8_t rhport, uint8_t stage, tusb_control_request_t
               // _netd_itf.ep_in = _netd_itf.ep_out = 0
             }
 
+            _netd_itf.itf_data_alt = req_alt;
             tud_control_status(rhport, request);
           }
           break;
