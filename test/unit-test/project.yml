@@ -440,13 +440,6 @@
         - -fstrict-aliasing
       :test_ecm_rndis_open: # rndis_protocol.h
         - -I../../lib/networking
-      :test_ncm_device: &sections # their fixture has no usbd: only tusb.c's descriptor parser is linked
-        - -ffunction-sections
-      :test_ncm_recv_hold: *sections
-    :link:
-      :test_ncm_device: &gc_sections
-        - -Wl,--gc-sections
-      :test_ncm_recv_hold: *gc_sections
 # :flags:
 #   :release:
 #     :compile:         # Add '-Wall' and '--02' to compilation of all files in release target

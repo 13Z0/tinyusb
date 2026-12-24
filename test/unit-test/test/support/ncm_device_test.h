@@ -22,6 +22,20 @@ static uint8_t *out_buf; // buffer of the armed OUT transfer
 
 uint8_t tud_network_mac_address[6];
 
+// the common pair parse, tested in test_tu_edpt_pair_parse: linking tusb.c would need the rest of usbd and the DCD.
+// TUD_CDC_NCM_DESCRIPTOR lists IN first
+const uint8_t *tu_edpt_pair_parse(const uint8_t *p_desc, const uint8_t *desc_end, uint8_t ep_count, uint8_t xfer_type,
+                                  const tusb_desc_endpoint_t **ep_out, const tusb_desc_endpoint_t **ep_in) {
+  (void) desc_end;
+  TEST_ASSERT_EQUAL(2, ep_count);
+  TEST_ASSERT_EQUAL(TUSB_XFER_BULK, xfer_type);
+  *ep_in  = (const tusb_desc_endpoint_t *) p_desc;
+  *ep_out = (const tusb_desc_endpoint_t *) tu_desc_next(p_desc);
+  TEST_ASSERT_EQUAL_HEX8(EP_IN, (*ep_in)->bEndpointAddress);
+  TEST_ASSERT_EQUAL_HEX8(EP_OUT, (*ep_out)->bEndpointAddress);
+  return tu_desc_next(*ep_out);
+}
+
 bool usbd_edpt_open(uint8_t rhport, const tusb_desc_endpoint_t *desc_ep) {
   (void) rhport;
   (void) desc_ep;
