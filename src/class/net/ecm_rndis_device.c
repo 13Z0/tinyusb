@@ -39,16 +39,16 @@ typedef struct {
 
   uint8_t ep_in;
   uint8_t ep_out;
-  uint16_t ep_size;     // bulk endpoint max packet size (IN and OUT assumed equal)
+  uint16_t ep_size;     // bulk IN max packet size
   uint8_t ep_notif;
 
   bool ecm_mode;
 
-  // Endpoint descriptor use to open/close when receiving SetInterface
+  // Data endpoint descriptors: ECM opens them when receiving SetInterface
   // TODO since configuration descriptor may not be long-lived memory, we should
   // keep a copy of endpoint attribute instead
-  uint8_t const * ecm_desc_epdata;
-  uint8_t const * ecm_desc_end; // end of this driver's descriptors, bounds the deferred open
+  tusb_desc_endpoint_t const * desc_epout;
+  tusb_desc_endpoint_t const * desc_epin;
 } netd_interface_t;
 
 typedef struct ecm_notify_struct {
@@ -120,6 +120,19 @@ void netd_reset(uint8_t rhport) {
   netd_init();
 }
 
+// Open the data endpoints and start the network
+static bool netd_activate(uint8_t rhport) {
+  TU_ASSERT(usbd_edpt_open(rhport, _netd_itf.desc_epout));
+  _netd_itf.ep_out = _netd_itf.desc_epout->bEndpointAddress;
+  TU_ASSERT(usbd_edpt_open(rhport, _netd_itf.desc_epin));
+  _netd_itf.ep_in = _netd_itf.desc_epin->bEndpointAddress;
+
+  tud_network_init_cb();
+  can_xmit = true;          // we are ready to transmit a packet
+  tud_network_recv_renew(); // prepare for incoming packets
+  return true;
+}
+
 uint16_t netd_open(uint8_t rhport, tusb_desc_interface_t const * itf_desc, uint16_t max_len) {
   bool const is_rndis = (TUD_RNDIS_ITF_CLASS    == itf_desc->bInterfaceClass    &&
                          TUD_RNDIS_ITF_SUBCLASS == itf_desc->bInterfaceSubClass &&
@@ -140,26 +153,19 @@ uint16_t netd_open(uint8_t rhport, tusb_desc_interface_t const * itf_desc, uint1
   //------------- Management Interface -------------//
   _netd_itf.itf_num = itf_desc->bInterfaceNumber;
 
-  uint16_t drv_len = sizeof(tusb_desc_interface_t);
   uint8_t const * p_desc = tu_desc_next( itf_desc );
   uint8_t const * const desc_end = (uint8_t const *) itf_desc + max_len;
 
   // Communication Functional Descriptors
-  while (TUSB_DESC_CS_INTERFACE == tu_desc_type(p_desc) && drv_len <= max_len) {
-    drv_len += tu_desc_len(p_desc);
-    p_desc   = tu_desc_next(p_desc);
+  while (tu_desc_in_bounds(p_desc, desc_end) && TUSB_DESC_CS_INTERFACE == tu_desc_type(p_desc)) {
+    p_desc = tu_desc_next(p_desc);
   }
 
   // notification endpoint (if any)
-  if (TUSB_DESC_ENDPOINT == tu_desc_type(p_desc)) {
-    TU_ASSERT(usbd_edpt_open(rhport, (tusb_desc_endpoint_t const *) p_desc), 0);
-
-    _netd_itf.ep_notif = ((tusb_desc_endpoint_t const*)p_desc)->bEndpointAddress;
-
-    // SuperSpeed: the endpoint's companion descriptor(s) follow it
-    const uint16_t comp_len = usbd_ss_ep_companion_len(p_desc, desc_end, 1);
-    drv_len += (uint16_t) (tu_desc_len(p_desc) + comp_len);
-    p_desc = tu_desc_next(p_desc) + comp_len;
+  tusb_desc_endpoint_t const * desc_notif = NULL;
+  if (tu_desc_len_valid(p_desc, desc_end, sizeof(tusb_desc_endpoint_t)) && TUSB_DESC_ENDPOINT == tu_desc_type(p_desc)) {
+    desc_notif = (tusb_desc_endpoint_t const *) p_desc;
+    p_desc = usbd_skip_ss_ep_companion(tu_desc_next(p_desc), desc_end);
   }
 
   //------------- Data Interface -------------//
@@ -167,44 +173,29 @@ uint16_t netd_open(uint8_t rhport, tusb_desc_interface_t const * itf_desc, uint1
   // - CDC-ECM data interface has 2 alternate settings
   //   - 0 : zero endpoints for inactive (default)
   //   - 1 : IN & OUT endpoints for active networking
-  TU_ASSERT(TUSB_DESC_INTERFACE == tu_desc_type(p_desc), 0);
-
   do {
-    tusb_desc_interface_t const * data_itf_desc = (tusb_desc_interface_t const *) p_desc;
-    TU_ASSERT(TUSB_CLASS_CDC_DATA == data_itf_desc->bInterfaceClass, 0);
-
-    drv_len += tu_desc_len(p_desc);
-    p_desc   = tu_desc_next(p_desc);
-  } while (_netd_itf.ecm_mode && (TUSB_DESC_INTERFACE == tu_desc_type(p_desc)) && (drv_len <= max_len));
+    TU_ASSERT(tu_desc_len_valid(p_desc, desc_end, sizeof(tusb_desc_interface_t)) &&
+              TUSB_DESC_INTERFACE == tu_desc_type(p_desc), 0);
+    TU_ASSERT(TUSB_CLASS_CDC_DATA == ((tusb_desc_interface_t const *) p_desc)->bInterfaceClass, 0);
+    p_desc = tu_desc_next(p_desc);
+  } while (_netd_itf.ecm_mode && tu_desc_in_bounds(p_desc, desc_end) && TUSB_DESC_INTERFACE == tu_desc_type(p_desc));
 
   // Pair of endpoints
-  TU_ASSERT(TUSB_DESC_ENDPOINT == tu_desc_type(p_desc), 0);
+  p_desc = tu_edpt_pair_parse(p_desc, desc_end, 2, TUSB_XFER_BULK, &_netd_itf.desc_epout, &_netd_itf.desc_epin);
+  TU_VERIFY(p_desc, 0); // the parser asserted
+  _netd_itf.ep_size = tu_edpt_packet_size(_netd_itf.desc_epin);
 
-  // Save the actual bulk endpoint size (IN and OUT assumed equal)
-  _netd_itf.ep_size = tu_edpt_packet_size((tusb_desc_endpoint_t const *) p_desc);
-
-  if (_netd_itf.ecm_mode) {
-    // ECM by default is in-active, save the endpoint attribute (and the real end of this
-    // driver's descriptors) to open later when received setInterface
-    _netd_itf.ecm_desc_epdata = p_desc;
-    _netd_itf.ecm_desc_end = desc_end;
-  } else {
-    // Open endpoint pair for RNDIS
-    TU_ASSERT(usbd_open_edpt_pair(rhport, p_desc, desc_end, 2, TUSB_XFER_BULK, &_netd_itf.ep_out, &_netd_itf.ep_in), 0);
-
-    tud_network_init_cb();
-
-    // we are ready to transmit a packet
-    can_xmit = true;
-
-    // prepare for incoming packets
-    tud_network_recv_renew();
+  if (desc_notif != NULL) {
+    TU_ASSERT(usbd_edpt_open(rhport, desc_notif), 0);
+    _netd_itf.ep_notif = desc_notif->bEndpointAddress;
   }
 
-  // SuperSpeed: each bulk endpoint is followed by its companion descriptor(s)
-  drv_len += 2*sizeof(tusb_desc_endpoint_t) + usbd_ss_ep_companion_len(p_desc, desc_end, 2);
+  // ECM is in-active by default: netd_activate() runs when received setInterface
+  if (!_netd_itf.ecm_mode) {
+    TU_ASSERT(netd_activate(rhport), 0);
+  }
 
-  return drv_len;
+  return (uint16_t) (p_desc - (uint8_t const *) itf_desc);
 }
 
 static void ecm_report(bool nc) {
@@ -265,17 +256,8 @@ bool netd_control_xfer_cb (uint8_t rhport, uint8_t stage, tusb_control_request_t
               // TODO since we don't actually close endpoint
               // hack here to not re-open it
               if (_netd_itf.ep_in == 0 && _netd_itf.ep_out == 0) {
-                TU_ASSERT(_netd_itf.ecm_desc_epdata);
-                TU_ASSERT(
-                  usbd_open_edpt_pair(rhport, _netd_itf.ecm_desc_epdata, _netd_itf.ecm_desc_end,
-                                      2, TUSB_XFER_BULK, &_netd_itf.ep_out, &
-                    _netd_itf.ep_in));
-
-                // TODO should be merge with RNDIS's after endpoint opened
-                // Also should have opposite callback for application to disable network !!
-                tud_network_init_cb();
-                can_xmit = true; // we are ready to transmit a packet
-                tud_network_recv_renew(); // prepare for incoming packets
+                // TODO should have opposite callback for application to disable network !!
+                TU_ASSERT(netd_activate(rhport));
               }
             } else {
               // TODO close the endpoint pair

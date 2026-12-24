@@ -358,6 +358,10 @@
       - CFG_TUD_NCM=1
       - CFG_TUD_SPEED_SUPER=1
       - CFG_TUSB_DEBUG=0
+    :test_ecm_rndis_open:
+      - CFG_TUD_MSC=0
+      - CFG_TUD_ECM_RNDIS=1
+      - CFG_TUSB_DEBUG=0
     :test_dfu_device:
       - CFG_TUD_MSC=0
       - CFG_TUD_DFU=1
@@ -429,6 +433,8 @@
       :test_osal_none_queue: # as an integrator may build: the queue copy must not need -fno-strict-aliasing
         - -O2
         - -fstrict-aliasing
+      :test_ecm_rndis_open: # rndis_protocol.h
+        - -I../../lib/networking
       :test_ncm_device: &sections # their fixture has no usbd: only tusb.c's descriptor parser is linked
         - -ffunction-sections
       :test_ncm_recv_hold: *sections
