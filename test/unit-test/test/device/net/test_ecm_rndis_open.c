@@ -84,9 +84,22 @@ void test_ecm_opens_data_endpoints_once_at_set_interface(void) {
   TEST_ASSERT_EQUAL_HEX8(EP_OUT, last_xfer.ep);
 
   set_data_alternate(0);
+  TEST_ASSERT_EQUAL(0, get_data_alternate());
   set_data_alternate(1);
   EXPECT_OPENED(EP_NOTIF, EP_OUT, EP_IN);
   TEST_ASSERT_EQUAL(1, init_count);
+}
+
+// the application may rebuild its configuration descriptor buffer once the transfer that reads it completes
+void test_ecm_set_interface_after_descriptor_buffer_rebuilt(void) {
+  uint8_t desc[] = { ECM_HEAD, BULK_EP(EP_IN, 64), BULK_EP(EP_OUT, 64) };
+  const uint8_t rebuilt[] = { ECM_HEAD, BULK_EP(EP_IN2, 64), BULK_EP(EP_OUT2, 64) };
+  TEST_ASSERT_EQUAL(sizeof(desc), driver_open(RHPORT, (const tusb_desc_interface_t*) desc, sizeof(desc)));
+
+  memcpy(desc, rebuilt, sizeof(desc));
+  set_data_alternate(1);
+  EXPECT_OPENED(EP_NOTIF, EP_OUT, EP_IN);
+  TEST_ASSERT_EQUAL_HEX8(EP_OUT, last_xfer.ep);
 }
 
 static bool open_refuse_in(uint8_t rhport, const tusb_desc_endpoint_t* desc, int n) {

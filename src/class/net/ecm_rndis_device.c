@@ -44,11 +44,9 @@ typedef struct {
 
   bool ecm_mode;
 
-  // Data endpoint descriptors: ECM opens them when receiving SetInterface
-  // TODO since configuration descriptor may not be long-lived memory, we should
-  // keep a copy of endpoint attribute instead
-  tusb_desc_endpoint_t const * desc_epout;
-  tusb_desc_endpoint_t const * desc_epin;
+  // Copies: ECM opens them at SetInterface, when the application may have reused its descriptor buffer
+  tusb_desc_endpoint_t desc_epout;
+  tusb_desc_endpoint_t desc_epin;
 } netd_interface_t;
 
 typedef struct ecm_notify_struct {
@@ -123,11 +121,11 @@ void netd_reset(uint8_t rhport) {
 // Open the data endpoints and start the network. A retry after a failed IN open finds OUT still open and skips it
 static bool netd_activate(uint8_t rhport) {
   if (_netd_itf.ep_out == 0) {
-    TU_ASSERT(usbd_edpt_open(rhport, _netd_itf.desc_epout));
-    _netd_itf.ep_out = _netd_itf.desc_epout->bEndpointAddress;
+    TU_ASSERT(usbd_edpt_open(rhport, &_netd_itf.desc_epout));
+    _netd_itf.ep_out = _netd_itf.desc_epout.bEndpointAddress;
   }
-  TU_ASSERT(usbd_edpt_open(rhport, _netd_itf.desc_epin));
-  _netd_itf.ep_in = _netd_itf.desc_epin->bEndpointAddress;
+  TU_ASSERT(usbd_edpt_open(rhport, &_netd_itf.desc_epin));
+  _netd_itf.ep_in = _netd_itf.desc_epin.bEndpointAddress;
 
   tud_network_init_cb();
   can_xmit = true;          // we are ready to transmit a packet
@@ -184,9 +182,13 @@ uint16_t netd_open(uint8_t rhport, tusb_desc_interface_t const * itf_desc, uint1
   } while (_netd_itf.ecm_mode && tu_desc_in_bounds(p_desc, desc_end) && TUSB_DESC_INTERFACE == tu_desc_type(p_desc));
 
   // Pair of endpoints
-  p_desc = tu_edpt_pair_parse(p_desc, desc_end, 2, TUSB_XFER_BULK, &_netd_itf.desc_epout, &_netd_itf.desc_epin);
+  tusb_desc_endpoint_t const *desc_epout;
+  tusb_desc_endpoint_t const *desc_epin;
+  p_desc = tu_edpt_pair_parse(p_desc, desc_end, 2, TUSB_XFER_BULK, &desc_epout, &desc_epin);
   TU_VERIFY(p_desc, 0); // the parser asserted
-  _netd_itf.ep_size = tu_edpt_packet_size(_netd_itf.desc_epin);
+  _netd_itf.desc_epout = *desc_epout;
+  _netd_itf.desc_epin  = *desc_epin;
+  _netd_itf.ep_size    = tu_edpt_packet_size(desc_epin);
 
   if (desc_notif != NULL) {
     TU_ASSERT(usbd_edpt_open(rhport, desc_notif), 0);
